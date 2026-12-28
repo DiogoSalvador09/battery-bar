@@ -405,7 +405,7 @@ const LIGHT: Theme = Theme {
     back: hex(0xF3F3F3), card: hex(0xFDFDFD), edge: hex(0xE4E4E4), ink: hex(0x1B1B1B), muted: hex(0x5F5F5F), tint: hex(0x000000),
     track: hex(0xF0F0F0), raised: hex(0xFFFFFF), outline: hex(0x868686), low: hex(0xC42B1C), bolt: hex(0x0067C0),
 };
-const ACCENT: Rgb = hex(0xE0254A);
+const ACCENT: Rgb = hex(0x3B82F6);
 const WHITE: Rgb = hex(0xFFFFFF);
 
 struct View {

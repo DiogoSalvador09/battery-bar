@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.1.2] - 2026-12-28
+
+- The settings window uses blue instead of red.
+
 ## [1.1.1] - 2026-12-28
 
 - Fixed a Logitech mouse showing a second time, as a keyboard, while it charges on its cable, and staying a keyboard after unplugging.
