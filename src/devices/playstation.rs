@@ -50,24 +50,51 @@ pub fn parse(dualsense: bool, bluetooth: bool, r: &[u8]) -> Option<(u8, bool)> {
     }
 }
 
+/// The address in a pairing report (last byte first), written as 12 hex digits.
+fn mac_from_report(r: &[u8]) -> Option<String> {
+    mac(&r.get(1..7)?.iter().rev().map(|b| format!("{b:02x}")).collect::<String>())
+}
+
+/// The 12 hex digits of an address however it is written. None if it is not one, or all zeros.
+fn mac(s: &str) -> Option<String> {
+    let s: String = s.chars().filter(|c| !matches!(c, ':' | '-')).collect::<String>().to_ascii_lowercase();
+    (s.len() == 12 && s.chars().all(|c| c.is_ascii_hexdigit()) && s.chars().any(|c| c != '0')).then_some(s)
+}
+
 pub fn scan(all: &[HidInfo], out: &mut Scan) {
-    for info in all.iter().filter(|i| i.vid == VENDOR && i.page == 1 && i.usage == 5) {
-        let Some((name, dualsense)) = model(info.pid) else { continue };
-        let Some(port) = Port::open(info) else { continue };
-        let bluetooth = info.is_bluetooth();
-        // The PS4 wireless adapter keeps sending empty reports when no controller is on.
-        let absent = |r: &[u8]| info.pid == 0x0BA0 && r.get(31).is_none_or(|b| b & 4 != 0);
-        let mut got = port.wait_for(150, |r| if absent(r) { None } else { parse(dualsense, bluetooth, r) });
-        if got.is_none() && bluetooth && WAKE_BLUETOOTH.load(Relaxed) {
-            // Reading the calibration is what switches it. Steam and many games do the same.
-            port.get_feature(if dualsense { 0x05 } else { 0x02 });
-            got = port.wait_for(400, |r| parse(dualsense, bluetooth, r));
-        }
-        if let Some((percent, charging)) = got {
-            out.found.push(Device {
-                id: format!("sony:{}", info.path), name: name.into(), kind: Kind::Controller,
-                charge: Charge::Percent(percent), charging, asleep: None,
-            });
+    // By cable first: a controller connected both ways is only shown once, as charging.
+    for bluetooth in [false, true] {
+        for info in all.iter().filter(|i| i.vid == VENDOR && i.page == 1 && i.usage == 5 && i.is_bluetooth() == bluetooth) {
+            let Some((name, dualsense)) = model(info.pid) else { continue };
+            let Some(port) = Port::open(info) else { continue };
+            // Reading any feature report over Bluetooth would switch the controller, see above.
+            let address = if bluetooth {
+                port.serial().and_then(|s| mac(&s))
+            } else {
+                port.get_feature(if dualsense { 0x09 } else { 0x12 }).and_then(|r| mac_from_report(&r))
+            };
+            let mut id = format!("sony:{}", address.as_deref().unwrap_or(&info.path));
+            if out.found.iter().any(|d| d.id == id) {
+                if bluetooth {
+                    continue;
+                }
+                // Copies of these controllers can all have the same address.
+                id = format!("sony:{}", info.path);
+            }
+            // The PS4 wireless adapter keeps sending empty reports when no controller is on.
+            let absent = |r: &[u8]| info.pid == 0x0BA0 && r.get(31).is_none_or(|b| b & 4 != 0);
+            let mut got = port.wait_for(150, |r| if absent(r) { None } else { parse(dualsense, bluetooth, r) });
+            if got.is_none() && bluetooth && WAKE_BLUETOOTH.load(Relaxed) {
+                // Reading the calibration is what switches it. Steam and many games do the same.
+                port.get_feature(if dualsense { 0x05 } else { 0x02 });
+                got = port.wait_for(400, |r| parse(dualsense, bluetooth, r));
+            }
+            if let Some((percent, charging)) = got {
+                out.found.push(Device {
+                    id, name: name.into(), kind: Kind::Controller,
+                    charge: Charge::Percent(percent), charging, asleep: None,
+                });
+            }
         }
     }
 }
@@ -89,6 +116,16 @@ mod tests {
         assert_eq!(parse(true, true, &report(78, 0x31, 54, 0x13)), Some((35, true)));
         assert_eq!(parse(true, true, &report(78, 0x31, 54, 0x2A)), Some((100, true)));
         assert_eq!(parse(true, true, &report(10, 0x01, 5, 0)), None);
+    }
+
+    #[test]
+    fn same_address_both_ways() {
+        let cable = mac_from_report(&[0x09, 0x56, 0x34, 0x12, 0xAB, 0x51, 0xA0, 0x08]);
+        assert_eq!(cable.as_deref(), Some("a051ab123456"));
+        assert_eq!(cable, mac("A0:51:AB:12:34:56"));
+        assert_eq!(cable, mac("a051ab123456"));
+        assert_eq!(mac_from_report(&[0x12, 0, 0, 0, 0, 0, 0]), None);
+        assert_eq!((mac(""), mac("not a serial")), (None, None));
     }
 
     #[test]

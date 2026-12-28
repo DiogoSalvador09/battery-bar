@@ -31,7 +31,7 @@ const MODELS: &[Model] = &[
     Model { pid: 0x1B81, name: "Dark Core RGB Pro", kind: Kind::Mouse, targets: &[9] },
     Model { pid: 0x1B7F, name: "Dark Core RGB Pro SE", kind: Kind::Mouse, targets: &[9] },
     // One receiver for up to three devices.
-    Model { pid: 0x1BA6, name: "", kind: Kind::Mouse, targets: &[9, 10, 11] },
+    Model { pid: 0x1BA6, name: "", kind: Kind::Other, targets: &[9, 10, 11] },
 ];
 
 /// The value in an answer to "get `property`". `r` starts at the byte after the report id.
@@ -61,6 +61,14 @@ fn get_headset(port: &Port, target: u8, property: u8) -> Option<u32> {
     }
     // In case Windows treats that 02 as a report id.
     get(port, true, target, property)
+}
+
+/// Name and kind of a device behind the shared receiver.
+fn product(id: Option<u32>, target: u8) -> (String, Kind) {
+    match id {
+        Some(0x1B6E) => ("K57 RGB Wireless".into(), Kind::Keyboard),
+        _ => (format!("wireless device {}", target - 8), Kind::Other),
+    }
 }
 
 pub fn scan(all: &[HidInfo], out: &mut Scan) {
@@ -97,12 +105,9 @@ pub fn scan(all: &[HidInfo], out: &mut Scan) {
             if out.found.iter().any(|d| d.id == id) {
                 continue;
             }
-            let (mut name, mut kind) = (m.name, m.kind);
+            let (mut name, mut kind) = (m.name.to_string(), m.kind);
             if name.is_empty() {
-                (name, kind) = match ask(PRODUCT) {
-                    Some(0x1B6E) => ("K57 RGB Wireless", Kind::Keyboard),
-                    _ => ("wireless device", Kind::Mouse),
-                };
+                (name, kind) = product(ask(PRODUCT), target);
             }
             out.found.push(Device {
                 id, name: format!("Corsair {name}"), kind, charge: Charge::Percent((level / 10) as u8),
@@ -121,5 +126,12 @@ mod tests {
         assert_eq!(parse(9, &[1, 2, 0, 0x2A, 0x03, 0, 0]), Some(Some(810)));
         assert_eq!(parse(9, &[1, 2, 5, 0, 0, 0, 0]), Some(None));
         assert_eq!(parse(9, &[0, 2, 0, 1, 1, 0, 0]), None);
+    }
+
+    #[test]
+    fn products() {
+        assert_eq!(product(Some(0x1B6E), 9), ("K57 RGB Wireless".into(), Kind::Keyboard));
+        assert_eq!(product(Some(0x1234), 10), ("wireless device 2".into(), Kind::Other));
+        assert_eq!(product(None, 11), ("wireless device 3".into(), Kind::Other));
     }
 }

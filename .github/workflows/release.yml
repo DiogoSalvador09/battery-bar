@@ -116,3 +116,4 @@ jobs:
           files: |
             battery-bar-windows-x64.exe
             battery-bar-windows-x64.exe.sha256
+            THIRD-PARTY.txt

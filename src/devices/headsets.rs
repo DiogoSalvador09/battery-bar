@@ -190,16 +190,13 @@ fn brand(vid: u16) -> &'static str {
     }
 }
 
-fn id(info: &HidInfo) -> String {
-    format!("{:04x}:{}", info.vid, info.path)
+fn device(info: &HidInfo, name: &str, kind: Kind, charge: Charge, charging: bool) -> Device {
+    Device { id: format!("{:04x}:{}", info.vid, info.path), name: format!("{} {name}", brand(info.vid)), kind, charge, charging, asleep: None }
 }
 
 fn push(out: &mut Scan, info: &HidInfo, name: &str, kind: Kind, got: Parsed) {
     if let Some((p, charging)) = got {
-        out.found.push(Device {
-            id: id(info), name: format!("{} {name}", brand(info.vid)), kind,
-            charge: Charge::Percent(p.min(100)), charging, asleep: None,
-        });
+        out.found.push(device(info, name, kind, Charge::Percent(p.min(100)), charging));
     }
 }
 
@@ -229,11 +226,11 @@ pub fn scan(all: &[HidInfo], out: &mut Scan) {
     for info in all.iter().filter(|i| matches!(i.vid, HP | KINGSTON) && i.output_len > 0 && i.input_len > 0) {
         // The Cloud Alpha does not measure its battery while it charges.
         let mut charging = false;
-        if let Some((name, got)) = hyperx(info, &mut charging) {
-            push(out, info, name, Kind::Headset, got);
-        }
+        let Some((name, got)) = hyperx(info, &mut charging) else { continue };
         if charging {
-            out.charging.push(id(info));
+            out.charging.push(device(info, name, Kind::Headset, Charge::Unknown, true));
+        } else {
+            push(out, info, name, Kind::Headset, got);
         }
     }
 }

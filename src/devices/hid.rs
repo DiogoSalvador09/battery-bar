@@ -1,6 +1,7 @@
 //! Lists HID devices and talks to them with timeouts, straight through hid.dll.
 
 use std::time::{Duration, Instant};
+use windows_sys::core::GUID;
 use windows_sys::Win32::Devices::DeviceAndDriverInstallation::*;
 use windows_sys::Win32::Devices::HumanInterfaceDevice::*;
 use windows_sys::Win32::Foundation::*;
@@ -38,51 +39,58 @@ fn hex_after(s: &str, key: &str, len: usize) -> Option<u32> {
     u32::from_str_radix(s.get(i..i + len)?, 16).ok()
 }
 
-/// (vid, pid, interface) from a device path. USB paths say `vid_046d&pid_c54d&mi_02`;
+/// (vid, pid, interface) from a lower case device path. USB paths say `vid_046d&pid_c54d&mi_02`;
 /// Bluetooth ones say `vid&0002054c_pid&0ce6` (4 digits of id source, then the id).
-pub fn parse_path(path: &str) -> Option<(u16, u16, Option<u8>)> {
-    let p = path.to_ascii_lowercase();
-    if let Some(vid) = hex_after(&p, "vid_", 4) {
-        let mi = hex_after(&p, "mi_", 2).map(|v| v as u8);
-        return Some((vid as u16, hex_after(&p, "pid_", 4)? as u16, mi));
+pub fn parse_path(p: &str) -> Option<(u16, u16, Option<u8>)> {
+    if let Some(vid) = hex_after(p, "vid_", 4) {
+        let mi = hex_after(p, "mi_", 2).map(|v| v as u8);
+        return Some((vid as u16, hex_after(p, "pid_", 4)? as u16, mi));
     }
-    let i = p.find("vid&")? + 4;
-    let digits: String = p[i..].chars().take_while(|c| c.is_ascii_hexdigit()).collect();
+    let rest = &p[p.find("vid&")? + 4..];
+    let digits = &rest[..rest.find(|c: char| !c.is_ascii_hexdigit()).unwrap_or(rest.len())];
     let vid = u16::from_str_radix(digits.get(digits.len().checked_sub(4)?..)?, 16).ok()?;
-    Some((vid, hex_after(&p, "pid&", 4)? as u16, None))
+    Some((vid, hex_after(p, "pid&", 4)? as u16, None))
 }
 
-/// Every connected HID collection made by one of these vendors. Other devices are never opened.
-pub fn list(vendors: &[u16]) -> Vec<HidInfo> {
-    let mut out = Vec::new();
+/// The paths of every present HID collection, each ending in a zero.
+fn paths(guid: &GUID) -> Vec<u16> {
+    let mut buf = Vec::new();
+    // Something can be plugged in between the two calls, then the list no longer fits.
+    for _ in 0..3 {
+        let mut len = 0u32;
+        unsafe {
+            if CM_Get_Device_Interface_List_SizeW(&mut len, guid, std::ptr::null(), CM_GET_DEVICE_INTERFACE_LIST_PRESENT) != CR_SUCCESS {
+                break;
+            }
+            buf.resize(len as usize, 0);
+            match CM_Get_Device_Interface_ListW(guid, std::ptr::null(), buf.as_mut_ptr(), len, CM_GET_DEVICE_INTERFACE_LIST_PRESENT) {
+                CR_SUCCESS => return buf,
+                CR_BUFFER_SMALL => continue,
+                _ => break,
+            }
+        }
+    }
+    Vec::new()
+}
+
+/// Every connected HID collection made by one of these vendors, and whether any device at all
+/// is an XInput controller ("ig_" in its path). Other devices are never opened.
+pub fn list(vendors: &[u16]) -> (Vec<HidInfo>, bool) {
+    let (mut out, mut xinput) = (Vec::new(), false);
     unsafe {
         let mut guid = std::mem::zeroed();
         HidD_GetHidGuid(&mut guid);
-        let set = SetupDiGetClassDevsW(&guid, std::ptr::null(), std::ptr::null_mut(), DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
-        if set as isize == -1 {
-            return out;
-        }
-        for i in 0.. {
-            let mut data: SP_DEVICE_INTERFACE_DATA = std::mem::zeroed();
-            data.cbSize = std::mem::size_of::<SP_DEVICE_INTERFACE_DATA>() as u32;
-            if SetupDiEnumDeviceInterfaces(set, std::ptr::null(), &guid, i, &mut data) == 0 {
-                break;
-            }
-            let mut buf = vec![0u64; 256];
-            let detail = buf.as_mut_ptr() as *mut SP_DEVICE_INTERFACE_DETAIL_DATA_W;
-            (*detail).cbSize = std::mem::size_of::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>() as u32;
-            if SetupDiGetDeviceInterfaceDetailW(set, &data, detail, 2048, std::ptr::null_mut(), std::ptr::null_mut()) == 0 {
-                continue;
-            }
-            let p = std::ptr::addr_of!((*detail).DevicePath) as *const u16;
-            let len = (0..1020).take_while(|&n| *p.add(n) != 0).count();
-            let path = String::from_utf16_lossy(std::slice::from_raw_parts(p, len));
+        let buf = paths(&guid);
+        for p in buf.split_inclusive(|c| *c == 0).take_while(|p| p.len() > 1) {
+            let mut path = String::from_utf16_lossy(&p[..p.len() - 1]);
+            path.make_ascii_lowercase();
+            xinput |= path.contains("ig_");
             let Some((vid, pid, interface)) = parse_path(&path) else { continue };
             if !vendors.contains(&vid) {
                 continue;
             }
             // Access 0: only asks what the device is, works even when another app owns it.
-            let h = CreateFileW(p, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, std::ptr::null(), OPEN_EXISTING, 0, std::ptr::null_mut());
+            let h = CreateFileW(p.as_ptr(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, std::ptr::null(), OPEN_EXISTING, 0, std::ptr::null_mut());
             if h == INVALID_HANDLE_VALUE {
                 continue;
             }
@@ -102,9 +110,8 @@ pub fn list(vendors: &[u16]) -> Vec<HidInfo> {
             CloseHandle(h);
             out.push(info);
         }
-        SetupDiDestroyDeviceInfoList(set);
     }
-    out
+    (out, xinput)
 }
 
 /// An open HID collection.
@@ -177,23 +184,17 @@ impl Port {
         self.transfer(&mut buf, true, 500).is_some()
     }
 
-    /// The next input report, report id first.
-    pub fn read(&self, ms: u32) -> Option<Vec<u8>> {
-        let mut buf = vec![0u8; self.input_len.max(1)];
-        let n = self.transfer(&mut buf, false, ms)?;
-        buf.truncate(n);
-        Some(buf)
-    }
-
-    /// Reads reports until `pick` accepts one or `ms` has passed.
+    /// Reads reports (report id first) until `pick` accepts one or `ms` has passed.
     pub fn wait_for<T>(&self, ms: u64, mut pick: impl FnMut(&[u8]) -> Option<T>) -> Option<T> {
         let end = Instant::now() + Duration::from_millis(ms);
+        let mut buf = vec![0u8; self.input_len.max(1)];
         loop {
             let left = end.saturating_duration_since(Instant::now()).as_millis() as u32;
             if left == 0 {
                 return None;
             }
-            if let Some(v) = pick(&self.read(left)?) {
+            let n = self.transfer(&mut buf, false, left)?;
+            if let Some(v) = pick(&buf[..n]) {
                 return Some(v);
             }
         }
@@ -203,6 +204,15 @@ impl Port {
         let mut buf = vec![0u8; self.feature_len.max(1)];
         buf[0] = id;
         (unsafe { HidD_GetFeature(self.h, buf.as_mut_ptr() as *mut _, buf.len() as u32) } != 0).then_some(buf)
+    }
+
+    /// The serial number Windows has for it; over Bluetooth that is the device's address.
+    pub fn serial(&self) -> Option<String> {
+        let mut buf = [0u16; 127];
+        if unsafe { HidD_GetSerialNumberString(self.h, buf.as_mut_ptr() as *mut _, 254) } == 0 {
+            return None;
+        }
+        Some(String::from_utf16_lossy(buf.split(|c| *c == 0).next()?))
     }
 
     pub fn set_feature(&self, data: &[u8]) -> bool {

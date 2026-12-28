@@ -14,6 +14,8 @@ const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const APPROVED_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 const APP_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\BatteryBar";
 const NAME: &str = "BatteryBar";
+/// Passed when Windows or the installer starts the program, so the settings stay closed.
+pub const BACKGROUND: &str = "--background";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 pub fn wide(s: &str) -> Vec<u16> {
@@ -51,16 +53,25 @@ pub fn read_number(key: &str, name: &str) -> Option<u32> {
     (r == 0).then_some(v)
 }
 
+fn start_command(exe: &Path) -> String {
+    format!("\"{}\" {BACKGROUND}", exe.display())
+}
+
+/// Whether there is a startup entry, even one turned off in Task Manager.
+fn has_startup_entry() -> bool {
+    let (key, name) = (wide(RUN_KEY), wide(NAME));
+    unsafe { RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) == 0 }
+}
+
 pub fn starts_with_windows() -> bool {
-    let (key, approved, name) = (wide(RUN_KEY), wide(APPROVED_KEY), wide(NAME));
+    let (approved, name) = (wide(APPROVED_KEY), wide(NAME));
     unsafe {
-        let listed = RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) == 0;
         let (mut state, mut len) = ([0u8; 32], 32u32);
         let noted = RegGetValueW(
             HKEY_CURRENT_USER, approved.as_ptr(), name.as_ptr(), RRF_RT_REG_BINARY, std::ptr::null_mut(), state.as_mut_ptr() as *mut _, &mut len,
         ) == 0;
         // An odd first byte means turned off.
-        listed && !(noted && state[0] & 1 == 1)
+        has_startup_entry() && !(noted && state[0] & 1 == 1)
     }
 }
 
@@ -69,7 +80,7 @@ pub fn set_start_with_windows(on: bool) {
     unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, approved.as_ptr(), name.as_ptr()) };
     if on {
         if let Ok(exe) = std::env::current_exe() {
-            set_text(RUN_KEY, NAME, &format!("\"{}\"", exe.display()));
+            set_text(RUN_KEY, NAME, &start_command(&exe));
         }
     } else {
         let (key, name) = (wide(RUN_KEY), wide(NAME));
@@ -100,7 +111,8 @@ fn is_dev_build(exe: &Path) -> bool {
 }
 
 /// Started from Downloads or anywhere else: install, start the installed copy, return true.
-pub fn install_and_start() -> bool {
+/// Not `quiet` means it shows its settings, and the batteries again if they were hidden.
+pub fn install_and_start(quiet: bool) -> bool {
     let Ok(exe) = std::env::current_exe() else { return false };
     let dir = program_dir();
     let target = dir.join(EXE);
@@ -108,15 +120,17 @@ pub fn install_and_start() -> bool {
         return false;
     }
     // Opened twice in a row: the first one is already doing this.
-    unsafe {
-        CreateMutexW(std::ptr::null(), 0, wide("Local\\battery-bar-install").as_ptr());
+    let busy = unsafe {
+        let busy = CreateMutexW(std::ptr::null(), 0, wide("Local\\battery-bar-install").as_ptr());
         if GetLastError() == ERROR_ALREADY_EXISTS {
             return true;
         }
-    }
+        busy
+    };
     let first = !target.exists();
     close_running();
     if std::fs::create_dir_all(&dir).is_err() || std::fs::copy(&exe, &target).is_err() {
+        unsafe { CloseHandle(busy) }; // a later try must not think this one is still going
         return false; // run from where it is
     }
     // Copying also copies the "downloaded from the internet" mark, which the user already accepted.
@@ -127,15 +141,21 @@ pub fn install_and_start() -> bool {
     set_text(APP_KEY, "Publisher", "Diogo Salvador");
     set_text(APP_KEY, "DisplayIcon", &path);
     set_text(APP_KEY, "UninstallString", &format!("\"{path}\" --uninstall"));
-    if first {
-        set_text(RUN_KEY, NAME, &format!("\"{path}\""));
+    if first || has_startup_entry() {
+        set_text(RUN_KEY, NAME, &start_command(&target));
     }
-    std::process::Command::new(&target).current_dir(&dir).spawn().is_ok()
+    crate::shortcut::create(&target);
+    let started = std::process::Command::new(&target).args(quiet.then_some(BACKGROUND)).current_dir(&dir).spawn().is_ok();
+    if !started {
+        unsafe { CloseHandle(busy) };
+    }
+    started
 }
 
 pub fn uninstall() {
     close_running();
     set_start_with_windows(false);
+    crate::shortcut::remove();
     let _ = std::fs::remove_dir_all(data_dir());
     unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, wide(APP_KEY).as_ptr()) };
     let dir = program_dir();
