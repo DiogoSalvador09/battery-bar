@@ -53,8 +53,8 @@ const NOTICE_MS: u32 = 16_000;
 /// moved, then rarely, at a time that suits Windows.
 const FOLLOW_MS: u32 = 250;
 const BUSY_FOR: Duration = Duration::from_secs(2);
-const CALM_MS: u32 = 2000;
-const CALM_SLACK_MS: u32 = 500;
+const CALM_MS: u32 = 1000;
+const CALM_SLACK_MS: u32 = 300;
 const FRAME_MS: u32 = 15;
 /// Devices are asked this often; what Windows already knows is looked up more often.
 const FULL_EVERY: Duration = Duration::from_secs(60);

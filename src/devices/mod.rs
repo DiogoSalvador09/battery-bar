@@ -148,6 +148,10 @@ impl Hub {
         let now = Instant::now();
         let last = |id: &str| self.last.iter().find(|(d, _)| d.id == id);
         for id in &s.silent {
+            // Quiet over its receiver because it is on its cable.
+            if s.found.iter().chain(&s.charging).any(|d| d.id == *id) {
+                continue;
+            }
             // Whether it still charges is not known, and without a level there is nothing to show.
             if let Some((d, at)) = last(id).filter(|(d, _)| d.charge != Charge::Unknown) {
                 s.found.push(Device { asleep: Some(*at), charging: false, ..d.clone() });
@@ -185,6 +189,9 @@ fn source(d: &Device) -> &str {
 
 /// Whether two entries are the same device.
 fn twins(a: &Device, b: &Device) -> bool {
+    if a.id == b.id && source(a) == "logitech" {
+        return true;
+    }
     let (x, y) = (a.name.to_lowercase(), b.name.to_lowercase());
     if source(a) == source(b) {
         // Two targets of one Corsair receiver are two devices, whatever their names.
@@ -240,6 +247,20 @@ mod tests {
 
     fn asleep(d: Device) -> Device {
         Device { asleep: Some(Instant::now()), ..d }
+    }
+
+    /// A mouse on its cable, with the receiver still there: once asleep, once still answering.
+    #[test]
+    fn one_entry_while_charging() {
+        let mouse = |charging, kind, name: &str| dev("logitech:0000abcd", name, kind, 54, charging);
+        let out = merge(vec![mouse(false, Kind::Mouse, "Logitech PRO"), mouse(true, Kind::Mouse, "Logitech PRO")]);
+        assert!(out.len() == 1 && out[0].charging);
+        let mut hub = Hub::default();
+        for _ in 0..3 {
+            let mut s = Scan { found: vec![mouse(true, Kind::Mouse, "Logitech PRO")], silent: vec!["logitech:0000abcd".into()], ..Default::default() };
+            hub.remember(&mut s);
+            assert!(s.found.len() == 1 && hub.last.len() == 1);
+        }
     }
 
     #[test]

@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.1.1] - 2026-12-28
+
+- Fixed a Logitech mouse showing a second time, as a keyboard, while it charges on its cable, and staying a keyboard after unplugging.
+- Hidden devices and chosen icons of Logitech devices are kept when the receiver moves to another USB port.
+- Follows the tray sooner when icons come and go.
+
 ## [1.1.0] - 2026-12-28
 
 - New icons, drawn after real devices.

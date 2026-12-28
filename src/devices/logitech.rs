@@ -3,11 +3,18 @@
 
 use super::hid::{HidInfo, Port};
 use super::{Charge, Device, Kind, Scan};
+use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 pub const VENDOR: u16 = 0x046D;
-/// Marks our requests, so answers meant for G HUB are not mistaken for ours.
-const SOFTWARE_ID: u8 = 0x0B;
+/// Marks our requests, so answers meant for G HUB are not mistaken for ours. It is different each
+/// time: a device that wakes up or changes to its cable can answer after we stopped waiting, and
+/// that answer must not be taken for the next one.
+fn software_id() -> u8 {
+    static NEXT: AtomicU8 = AtomicU8::new(0);
+    9 + NEXT.fetch_add(1, Relaxed) % 7
+}
+
 const LONG: u8 = 0x11;
 /// How often to look on empty slots. Waking a mouse behind a receiver sends no signal, so this
 /// is on nearly every full read.
@@ -21,6 +28,8 @@ const HEADSET_VOLTAGE: u16 = 0x1F20;
 /// An identified device.
 struct Known {
     slot: u8,
+    /// The device's own number, the same over its receiver, its cable and Bluetooth. 0 if it has none.
+    unit: u32,
     name: String,
     kind: Kind,
     feature: u16,
@@ -83,9 +92,13 @@ impl Known {
 
     /// Takes over what was learned now, but keeps the better name if the device did not tell it again.
     fn update(&mut self, mut new: Known) {
-        if !new.complete && (new.feature, new.index) == (self.feature, self.index) {
+        let same = if new.unit != 0 && self.unit != 0 { new.unit == self.unit } else { (new.feature, new.index) == (self.feature, self.index) };
+        if !new.complete && same {
             std::mem::swap(&mut new.name, &mut self.name);
             new.kind = self.kind;
+            if new.unit == 0 {
+                new.unit = self.unit;
+            }
         }
         *self = new;
     }
@@ -99,7 +112,7 @@ impl Known {
 
 fn call(port: &Port, slot: u8, index: u8, function: u8, args: &[u8], ms: u64) -> Answer {
     let mut msg = [0u8; 20];
-    msg[..4].copy_from_slice(&[LONG, slot, index, (function << 4) | SOFTWARE_ID]);
+    msg[..4].copy_from_slice(&[LONG, slot, index, (function << 4) | software_id()]);
     msg[4..4 + args.len()].copy_from_slice(args);
     if !port.write(&msg) {
         return Answer::Silent;
@@ -109,6 +122,12 @@ fn call(port: &Port, slot: u8, index: u8, function: u8, args: &[u8], ms: u64) ->
 
 fn feature_index(port: &Port, slot: u8, feature: u16) -> Answer {
     call(port, slot, 0, 0, &feature.to_be_bytes(), 350)
+}
+
+/// A device without its own number says all zeros or, like the PRO X headset, all ones.
+fn unit_of(r: &[u8; 16]) -> u32 {
+    let unit = u32::from_be_bytes([r[1], r[2], r[3], r[4]]);
+    if unit == u32::MAX { 0 } else { unit }
 }
 
 fn identify(port: &Port, slot: u8) -> Option<Known> {
@@ -148,13 +167,17 @@ fn identify(port: &Port, slot: u8) -> Option<Known> {
             };
         }
     }
+    let unit = ask(0, 0, &[0, 3]).map(|r| r[0]).filter(|i| *i != 0).and_then(|i| ask(i, 0, &[])).map_or(0, |r| unit_of(&r));
     let mut name = String::from_utf8_lossy(&raw).trim_matches(|c: char| c == '\0' || c.is_whitespace()).to_string();
     if name.is_empty() {
+        // Then its type is not to be trusted either; it is asked again later.
+        kind = if feature == HEADSET_VOLTAGE { Kind::Headset } else { Kind::Mouse };
+        complete = false;
         name = format!("Logitech {}", kind.word());
     } else if !name.to_lowercase().contains("logi") {
         name = format!("Logitech {name}");
     }
-    Some(Known { slot, name, kind, feature, index, complete, silent: false })
+    Some(Known { slot, unit, name, kind, feature, index, complete, silent: false })
 }
 
 /// Millivolts at 1, 5, 10, 20 ... 100%, for mice and keyboards and for headsets.
@@ -260,7 +283,7 @@ impl Logitech {
                 }
             }
             k.silent = level.is_none();
-            let id = format!("logitech:{}:{slot}", info.path);
+            let id = if k.unit != 0 { format!("logitech:{:08x}", k.unit) } else { format!("logitech:{}:{slot}", info.path) };
             let Some((charge, charging)) = level else {
                 out.silent.push(id);
                 continue;
@@ -307,7 +330,38 @@ mod tests {
     }
 
     fn known(name: &str, index: u8, complete: bool, silent: bool) -> Known {
-        Known { slot: 1, name: name.into(), kind: Kind::Keyboard, feature: UNIFIED_BATTERY, index, complete, silent }
+        Known { slot: 1, unit: 0, name: name.into(), kind: Kind::Keyboard, feature: UNIFIED_BATTERY, index, complete, silent }
+    }
+
+    /// Prints what every Logitech device says for a minute and a half: `cargo test probe -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn probe() {
+        let mut seen: Vec<String> = Vec::new();
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(90) {
+            for info in super::super::hid::list(&[VENDOR]).0.iter().filter(|i| i.is_vendor_page()) {
+                let slot = if info.pid >> 8 == 0xC5 { 1 } else { 0xFF };
+                let line = format!("{:04x} page {:04x} in {} out {}", info.pid, info.page, info.input_len, info.output_len);
+                if info.output_len != 20 || info.input_len != 20 {
+                    if !seen.contains(&line) { println!("{line}"); seen.push(line); }
+                    continue;
+                }
+                let Some(port) = Port::open(info) else { println!("{line}: cannot open"); continue };
+                let mut said = line;
+                for feature in [3u16, 5, UNIFIED_BATTERY, BATTERY_STATUS, BATTERY_VOLTAGE] {
+                    let a = feature_index(&port, slot, feature);
+                    said += &format!("\n   {feature:04x}: {a:?}");
+                    if let Answer::Data(r) = a {
+                        if r[0] != 0 {
+                            for f in 0..3 { said += &format!("\n      f{f}: {:?}", call(&port, slot, r[0], f, &[], 350)); }
+                        }
+                    }
+                }
+                if !seen.contains(&said) { println!("[{:.1}s] {said}", start.elapsed().as_secs_f32()); seen.push(said); }
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
     }
 
     #[test]
@@ -357,6 +411,19 @@ mod tests {
         assert!(!quiet.doubtful(&Answer::Silent, false, true));
         assert!(quiet.doubtful(&data, true, false));
         assert!(partial.doubtful(&data, true, true) && !partial.doubtful(&data, true, false));
+    }
+
+    #[test]
+    fn own_numbers() {
+        let unit = |a: [u8; 4]| unit_of(&[2, a[0], a[1], a[2], a[3], 0, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!((unit([0, 0, 0xAB, 0xCD]), unit([255; 4]), unit([0; 4])), (0xABCD, 0, 0));
+    }
+
+    #[test]
+    fn late_answers_do_not_count() {
+        let (first, second) = (software_id(), software_id());
+        assert!(first != second && (9..16).contains(&first) && (9..16).contains(&second));
+        assert_eq!(answer(1, 0, second, &[0x11, 1, 0, first, 6, 0, 0, 0]), None);
     }
 
     #[test]

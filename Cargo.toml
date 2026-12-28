@@ -1,6 +1,6 @@
 [package]
 name = "battery-bar"
-version = "1.1.0"
+version = "1.1.1"
 edition = "2021"
 description = "Shows the battery level of your wireless mouse, headset, keyboard and controller in the Windows taskbar"
 license = "MIT"
