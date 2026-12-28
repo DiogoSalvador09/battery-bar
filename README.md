@@ -1,6 +1,10 @@
 <div align="center">
 
-<img src="docs/banner.png" alt="Battery Bar: earbuds at 100%, a headset at 82%, a charging mouse at 54%, a controller at 35% and a keyboard at 12% in the Windows taskbar">
+<img src="docs/logo.png" width="96" alt="">
+
+# Battery Bar
+
+Every wireless battery, right in your Windows taskbar.
 
 <a href="https://github.com/DiogoSalvador09/battery-bar/releases/latest/download/battery-bar-windows-x64.exe"><img src="docs/download.png" height="48" alt="Download for Windows"></a>
 
