@@ -10,7 +10,7 @@ Every wireless battery, right in your Windows taskbar.
 
 Free and open source. No account, no brand software needed.
 
-[![Latest release](https://img.shields.io/github/v/release/DiogoSalvador09/battery-bar?style=flat-square&color=E0254A&label=release)](https://github.com/DiogoSalvador09/battery-bar/releases/latest)
+[![Latest release](https://img.shields.io/github/v/release/DiogoSalvador09/battery-bar?style=flat-square&color=2563EB&label=release)](https://github.com/DiogoSalvador09/battery-bar/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-2b2b2b?style=flat-square)](LICENSE)
 [![Windows 10 and 11](https://img.shields.io/badge/Windows-10%20%7C%2011-2b2b2b?style=flat-square)](#install)
 [![Built with Rust](https://img.shields.io/badge/built%20with-Rust-2b2b2b?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org)
