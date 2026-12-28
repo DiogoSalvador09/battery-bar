@@ -123,9 +123,12 @@ mod tests {
         assert!(!create_in(&dir.join("missing"), &target));
         let script = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; $l = (New-Object -ComObject WScript.Shell).CreateShortcut($env:LNK); $l.TargetPath; $l.WorkingDirectory; $l.Description";
         let out = std::process::Command::new("powershell").args(["-NoProfile", "-Command", script]).env("LNK", link(&dir)).output().unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
         let lines: Vec<&str> = text.trim_start_matches('\u{feff}').lines().collect();
-        assert_eq!(lines, [target.to_str().unwrap(), dir.to_str().unwrap(), "Battery levels of your wireless devices in the taskbar"]);
+        // Windows writes short folder names like RUNNER~1 out in full, so compare where they lead.
+        let real = |p: &str| std::fs::canonicalize(p).ok();
+        let same = lines.len() == 3 && real(lines[0]) == real(target.to_str().unwrap()) && real(lines[1]) == real(dir.to_str().unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(same && lines[2] == "Battery levels of your wireless devices in the taskbar", "{lines:?}");
     }
 }
